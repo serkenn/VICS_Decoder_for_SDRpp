@@ -33,19 +33,30 @@ namespace darc {
         // 統計
         uint64_t blocksTotal() const { return blocksTotal_; }
         uint64_t blocksCrcOk() const { return blocksCrcOk_; }
-        bool locked() const { return state_ == State::Collect; }
+        bool locked() const { return locked_; }
 
         // CRC-14 検査 (情報部先頭 12 word)。外部 (フレーム訂正後の再検証) からも使う。
         static bool checkCrc14(const uint16_t words[12]) { return crc14(words); }
 
     private:
-        enum class State { Search, Collect };
+        // Acquire  : 未ロック。BIC を完全一致で探す (誤ロック防止)。
+        // Collect  : ロック中。BIC 後続 272bit を収集。
+        // VerifyBic: ブロック境界。次 16bit を寛容照合してロック維持を判定。
+        enum class State { Acquire, Collect, VerifyBic };
 
         void emitBlock();
+        void startCollect();
         static bool crc14(const uint16_t words[12]);
 
+        // ロック維持時の BIC 許容ハミング距離 (取得時は 0 = 完全一致)。
+        static constexpr int kTrackDist = 3;
+        // 16bit s が既知 BIC のいずれかとハミング距離 <= maxDist なら、その正規 BIC 値を返す。
+        // なければ 0。inverted 出力で極性反転一致かどうかを返す。
+        static uint16_t bicMatch(uint16_t s, int maxDist, bool& inverted);
+
         BlockHandler handler_;
-        State state_ = State::Search;
+        State state_ = State::Acquire;
+        bool locked_ = false;
 
         uint32_t sync_ = 0;      // 直近ビットのシフトレジスタ (BIC 検出用)
         uint16_t curBic_ = 0;    // 収集中ブロックの BIC
@@ -53,6 +64,7 @@ namespace darc {
 
         uint16_t block_[17] = {0}; // 収集中の 272bit
         int bitCount_ = 0;         // 収集済みビット数 (0..272)
+        int verifyBits_ = 0;       // VerifyBic で集めた 16bit のカウント
 
         uint64_t blocksTotal_ = 0;
         uint64_t blocksCrcOk_ = 0;

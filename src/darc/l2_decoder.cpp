@@ -4,12 +4,27 @@
 namespace darc {
 
     void L2Decoder::reset() {
-        state_ = State::Search;
+        state_ = State::Acquire;
+        locked_ = false;
         sync_ = 0;
         curBic_ = 0;
         invert_ = false;
         bitCount_ = 0;
+        verifyBits_ = 0;
         for (auto& w : block_) { w = 0; }
+    }
+
+    // 16bit s と各 BIC のハミング距離が maxDist 以下なら正規 BIC を返す。
+    uint16_t L2Decoder::bicMatch(uint16_t s, int maxDist, bool& inverted) {
+        static const uint16_t bics[4] = { BIC1, BIC2, BIC3, BIC4 };
+        for (uint16_t b : bics) {
+            if (__builtin_popcount((unsigned)((uint16_t)(s ^ b))) <= maxDist) { inverted = false; return b; }
+        }
+        uint16_t si = (uint16_t)(~s);
+        for (uint16_t b : bics) {
+            if (__builtin_popcount((unsigned)((uint16_t)(si ^ b))) <= maxDist) { inverted = true; return b; }
+        }
+        return 0;
     }
 
     // CRC-14 (生成多項式 0x4805)。EN 300 751 の (272,190) 短縮巡回符号の検査。
@@ -56,40 +71,56 @@ namespace darc {
         uint8_t b = invert_ ? (bit ^ 1u) : (bit & 1u);
         sync_ = (sync_ << 1) | (b & 1u);
 
-        if (state_ == State::Search) {
-            uint16_t s = (uint16_t)(sync_ & 0xFFFF);
-            uint16_t sInv = (uint16_t)(~sync_ & 0xFFFF);
-            if (isKnownBIC(s)) {
-                curBic_ = s;
-                state_ = State::Collect;
-                bitCount_ = 0;
-                for (auto& w : block_) { w = 0; }
-            } else if (isKnownBIC(sInv)) {
-                // 極性反転を検出 -> 以降のビットを反転して追従
-                invert_ = !invert_;
-                curBic_ = sInv;
-                state_ = State::Collect;
-                bitCount_ = 0;
-                for (auto& w : block_) { w = 0; }
+        switch (state_) {
+            case State::Acquire: {
+                // 未ロック: 完全一致でのみ取得 (誤ロック防止)
+                bool inv = false;
+                uint16_t m = bicMatch((uint16_t)(sync_ & 0xFFFF), 0, inv);
+                if (m) {
+                    if (inv) { invert_ = !invert_; }
+                    curBic_ = m;
+                    startCollect();
+                }
+                break;
             }
-            return;
+            case State::Collect: {
+                int wordIdx = bitCount_ / 16;
+                block_[wordIdx] = (uint16_t)((block_[wordIdx] << 1) | (b & 1u));
+                bitCount_++;
+                if (bitCount_ >= BLOCK_DLEN) {
+                    emitBlock();
+                    state_ = State::VerifyBic;
+                    verifyBits_ = 0;
+                    sync_ = 0;
+                }
+                break;
+            }
+            case State::VerifyBic: {
+                // ブロック境界: 次 16bit を集めて寛容照合 (ロック維持)
+                verifyBits_++;
+                if (verifyBits_ >= 16) {
+                    bool inv = false;
+                    uint16_t m = bicMatch((uint16_t)(sync_ & 0xFFFF), kTrackDist, inv);
+                    if (m) {
+                        if (inv) { invert_ = !invert_; }
+                        curBic_ = m;
+                        startCollect();
+                    } else {
+                        // ロック喪失 -> 完全一致の探索へ (sync_ はそのまま継続)
+                        locked_ = false;
+                        state_ = State::Acquire;
+                    }
+                }
+                break;
+            }
         }
+    }
 
-        // State::Collect — BIC の後続 272bit を収集
-        int wordIdx = bitCount_ / 16;
-        block_[wordIdx] = (uint16_t)((block_[wordIdx] << 1) | (b & 1u));
-        bitCount_++;
-
-        if (bitCount_ >= BLOCK_DLEN) {
-            emitBlock();
-            // 次ブロックの BIC を検証して同期維持を判定
-            bitCount_ = 0;
-            for (auto& w : block_) { w = 0; }
-            sync_ = 0;
-            // 次の 16bit を集めて BIC 照合するため一旦 Search に戻すが、
-            // 同期はビット境界が揃っているので即再ロックされる。
-            state_ = State::Search;
-        }
+    void L2Decoder::startCollect() {
+        state_ = State::Collect;
+        locked_ = true;
+        bitCount_ = 0;
+        for (auto& w : block_) { w = 0; }
     }
 
 } // namespace darc
