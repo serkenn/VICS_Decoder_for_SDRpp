@@ -216,7 +216,7 @@ private:
         if (!_this->enabled) { style::beginDisabled(); }
 
         // 案内: NHK-FM 局に同調する
-        ImGui::TextWrapped("NHK-FM 局に同調してください (76 kHz DARC 副搬送波)。");
+        ImGui::TextWrapped("Tune to an NHK-FM station (76 kHz DARC subcarrier).");
 
         // NHK-FM 親局 選局
         ImGui::SetNextItemWidth(menuWidth);
@@ -224,7 +224,7 @@ private:
                          _this->stationList.c_str())) {
             _this->saveConfig();
         }
-        if (ImGui::Button(CONCAT("この局に同調##", _this->name), ImVec2(menuWidth, 0))) {
+        if (ImGui::Button(CONCAT("Tune to this station##", _this->name), ImVec2(menuWidth, 0))) {
             tuner::tune(tuner::TUNER_MODE_NORMAL, _this->name,
                         vics::STATIONS[_this->stationIdx].freqHz);
         }
@@ -232,7 +232,7 @@ private:
         // ロック状態と統計
         ImGui::Spacing();
         bool locked = _this->l2.locked();
-        ImGui::Text("同期: ");
+        ImGui::Text("Sync: ");
         ImGui::SameLine();
         if (locked) { ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.2f, 1.0f), "LOCKED"); }
         else        { ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.2f, 1.0f), "searching..."); }
@@ -240,7 +240,7 @@ private:
         uint64_t tot = _this->l2.blocksTotal();
         uint64_t ok = _this->l2.blocksCrcOk();
         double rate = tot ? (100.0 * (double)ok / (double)tot) : 0.0;
-        ImGui::Text("ブロック: %llu  CRC OK: %llu (%.1f%%)",
+        ImGui::Text("Blocks: %llu  CRC OK: %llu (%.1f%%)",
                     (unsigned long long)tot, (unsigned long long)ok, rate);
 
         // コンスタレーション / アイ (soft シンボル)
@@ -270,15 +270,15 @@ private:
 
         // 出力オプション
         ImGui::Spacing();
-        if (ImGui::Checkbox(CONCAT("CRC NG も表示##", _this->name), &_this->showAllBlocks)) { _this->saveConfig(); }
-        if (ImGui::Checkbox(CONCAT("テキストログ保存##", _this->name), &_this->fileOutputEnabled)) { _this->saveConfig(); }
-        if (ImGui::Checkbox(CONCAT("JSONL 保存##", _this->name), &_this->jsonlFileEnabled)) { _this->saveConfig(); }
+        if (ImGui::Checkbox(CONCAT("Show CRC failures##", _this->name), &_this->showAllBlocks)) { _this->saveConfig(); }
+        if (ImGui::Checkbox(CONCAT("Save text log##", _this->name), &_this->fileOutputEnabled)) { _this->saveConfig(); }
+        if (ImGui::Checkbox(CONCAT("Save JSONL##", _this->name), &_this->jsonlFileEnabled)) { _this->saveConfig(); }
 
         if (!_this->enabled) { style::endDisabled(); }
 
         // メッセージログ
         ImGui::Spacing();
-        ImGui::Text("受信メッセージ:");
+        ImGui::Text("Messages:");
         ImGui::BeginChild(CONCAT("vicslog##", _this->name), ImVec2(menuWidth, 200.0f), true,
                           ImGuiWindowFlags_HorizontalScrollbar);
         {
