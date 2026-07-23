@@ -35,6 +35,9 @@ namespace darc {
         uint64_t blocksCrcOk() const { return blocksCrcOk_; }
         bool locked() const { return state_ == State::Collect; }
 
+        // CRC-14 検査 (情報部先頭 12 word)。外部 (フレーム訂正後の再検証) からも使う。
+        static bool checkCrc14(const uint16_t words[12]) { return crc14(words); }
+
     private:
         enum class State { Search, Collect };
 

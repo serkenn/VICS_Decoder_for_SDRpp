@@ -20,6 +20,7 @@
 #include "dsp/vics_dsp.h"
 #include "darc/l2_decoder.h"
 #include "darc/vics.h"
+#include "darc/frame_assembler.h"
 #include "vics_stations.h"
 #include "net/jsonl_server.h"
 
@@ -42,7 +43,8 @@ class VICSDecoderModule : public ModuleManager::Instance {
 public:
     VICSDecoderModule(std::string name)
         : l2(std::bind(&VICSDecoderModule::onBlock, this, std::placeholders::_1)),
-          vics(std::bind(&VICSDecoderModule::onMessage, this, std::placeholders::_1)) {
+          vics(std::bind(&VICSDecoderModule::onMessage, this, std::placeholders::_1)),
+          frameAsm(std::bind(&VICSDecoderModule::onRecoveredBlock, this, std::placeholders::_1)) {
         this->name = name;
 
         // 設定読み込み
@@ -57,8 +59,10 @@ public:
             if (c.contains("stationIdx"))        { stationIdx = c["stationIdx"]; }
             if (c.contains("jsonlTcpEnabled"))   { jsonlTcpEnabled = c["jsonlTcpEnabled"]; }
             if (c.contains("jsonlTcpPort"))      { jsonlTcpPort = c["jsonlTcpPort"]; }
+            if (c.contains("fecEnabled"))        { fecEnabled = c["fecEnabled"]; }
         }
         config.release();
+        frameAsm.setEnabled(fecEnabled);
 
         // 起動時に JSONL TCP サーバを開始 (設定で有効なら)
         if (jsonlTcpEnabled) {
@@ -139,8 +143,14 @@ private:
         }
     }
 
-    // L2 でブロックが確定 -> VICS 層へ
-    void onBlock(const darc::Block& blk) { vics.onBlock(blk); }
+    // L2 でブロックが確定 -> VICS 層へ + フレーム訂正器へ
+    void onBlock(const darc::Block& blk) {
+        vics.onBlock(blk);
+        frameAsm.onBlock(blk);
+    }
+
+    // 縦 FEC で回収されたブロック -> VICS 層へ
+    void onRecoveredBlock(const darc::Block& blk) { vics.onBlock(blk); }
 
     // VICS メッセージ確定 -> ログ / 出力
     void onMessage(const darc::VicsMessage& msg) {
@@ -226,6 +236,7 @@ private:
         config.conf[name]["stationIdx"] = stationIdx;
         config.conf[name]["jsonlTcpEnabled"] = jsonlTcpEnabled;
         config.conf[name]["jsonlTcpPort"] = jsonlTcpPort;
+        config.conf[name]["fecEnabled"] = fecEnabled;
         config.release(true);
     }
 
@@ -263,6 +274,17 @@ private:
         double rate = tot ? (100.0 * (double)ok / (double)tot) : 0.0;
         ImGui::Text("Blocks: %llu  CRC OK: %llu (%.1f%%)",
                     (unsigned long long)tot, (unsigned long long)ok, rate);
+
+        // 縦 (272,190) 消失訂正
+        if (ImGui::Checkbox(CONCAT("Vertical FEC (272,190)##", _this->name), &_this->fecEnabled)) {
+            _this->frameAsm.setEnabled(_this->fecEnabled);
+            _this->saveConfig();
+        }
+        if (_this->fecEnabled) {
+            ImGui::Text("  frames: %llu  recovered blocks: %llu",
+                        (unsigned long long)_this->frameAsm.framesProcessed(),
+                        (unsigned long long)_this->frameAsm.blocksRecovered());
+        }
 
         // コンスタレーション / アイ (soft シンボル)
         ImGui::Spacing();
@@ -349,6 +371,7 @@ private:
 
     darc::L2Decoder l2;
     darc::VicsDecoder vics;
+    darc::FrameAssembler frameAsm;
 
     // コンスタレーション
     static constexpr int kConstPoints = 1024;
@@ -382,6 +405,9 @@ private:
     JsonlTcpServer jsonlServer;
     bool jsonlTcpEnabled = false;
     int jsonlTcpPort = 7355;
+
+    // 縦 (272,190) FEC
+    bool fecEnabled = false;
 };
 
 MOD_EXPORT void _INIT_() {
