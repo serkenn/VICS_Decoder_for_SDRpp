@@ -1,0 +1,158 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  # ビルド対象の SDR++ を固定 (このプラグインが検証済みの API に一致するコミット)
+  SDRPP_REF: 8c9f5ee8fe405775bfcd62c8c8f8c0fc928a64af
+  # SDR++ 本体をフルビルドせず、コア + 本プラグインだけを作るための設定
+  CMAKE_OPTS: >-
+    -DCMAKE_BUILD_TYPE=Release
+    -DOPT_BUILD_AIRSPY_SOURCE=OFF
+    -DOPT_BUILD_AIRSPYHF_SOURCE=OFF
+    -DOPT_BUILD_AUDIO_SOURCE=OFF
+    -DOPT_BUILD_HACKRF_SOURCE=OFF
+    -DOPT_BUILD_PLUTOSDR_SOURCE=OFF
+    -DOPT_BUILD_RTL_SDR_SOURCE=OFF
+    -DOPT_BUILD_AUDIO_SINK=OFF
+
+jobs:
+  # ---------------------------------------------------------------- Ubuntu ----
+  build-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git \
+            libfftw3-dev libglfw3-dev libvolk-dev libzstd-dev libspdlog-dev \
+            libglew-dev libglu1-mesa-dev
+
+      - name: Checkout SDR++ core
+        run: |
+          git clone https://github.com/AlexandreRouma/SDRPlusPlus.git sdrpp
+          cd sdrpp
+          git checkout ${SDRPP_REF}
+
+      - name: Graft plugin into SDR++ tree
+        run: |
+          cp -r plugin sdrpp/decoder_modules/vics_decoder
+          echo 'add_subdirectory("decoder_modules/vics_decoder")' >> sdrpp/CMakeLists.txt
+
+      - name: Configure
+        run: cmake -S sdrpp -B sdrpp/build ${CMAKE_OPTS}
+
+      - name: Build plugin
+        run: cmake --build sdrpp/build --target vics_decoder -j$(nproc)
+
+      - name: Collect artifact
+        run: |
+          mkdir -p out
+          cp sdrpp/build/decoder_modules/vics_decoder/vics_decoder.so out/vics_decoder-linux-x86_64.so
+          file out/vics_decoder-linux-x86_64.so
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vics_decoder-linux-x86_64
+          path: out/vics_decoder-linux-x86_64.so
+
+  # ----------------------------------------------------------------- macOS ----
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15         # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel   # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Install dependencies
+        run: |
+          brew install pkg-config fftw glfw zstd spdlog glew
+
+      - name: Install volk (not available in Homebrew)
+        run: |
+          git clone --recursive https://github.com/gnuradio/volk
+          cd volk && mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
+          make -j3
+          sudo make install
+
+      - name: Checkout SDR++ core
+        run: |
+          git clone https://github.com/AlexandreRouma/SDRPlusPlus.git sdrpp
+          cd sdrpp
+          git checkout ${SDRPP_REF}
+
+      - name: Graft plugin into SDR++ tree
+        run: |
+          cp -r plugin sdrpp/decoder_modules/vics_decoder
+          echo 'add_subdirectory("decoder_modules/vics_decoder")' >> sdrpp/CMakeLists.txt
+
+      - name: Configure
+        run: cmake -S sdrpp -B sdrpp/build ${CMAKE_OPTS} -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+      - name: Build plugin
+        run: cmake --build sdrpp/build --target vics_decoder -j3
+
+      - name: Collect artifact
+        run: |
+          mkdir -p out
+          cp sdrpp/build/decoder_modules/vics_decoder/vics_decoder.dylib out/vics_decoder-macos-${{ matrix.arch }}.dylib
+          file out/vics_decoder-macos-${{ matrix.arch }}.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vics_decoder-macos-${{ matrix.arch }}
+          path: out/vics_decoder-macos-${{ matrix.arch }}.dylib
+
+  # --------------------------------------------------------------- Release ----
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-ubuntu, build-macos ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (for bundled data)
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Stage release assets
+        run: |
+          mkdir -p release
+          # ビルド済みバイナリ (.so/.dylib) を集約
+          find artifacts -type f \( -name '*.so' -o -name '*.dylib' \) -exec cp {} release/ \;
+          # VICS リンクマスタ (私的利用・private 前提の著作物) を同梱
+          cp data/VICSLINK.KWI release/VICSLINK.KWI
+          ls -la release/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
