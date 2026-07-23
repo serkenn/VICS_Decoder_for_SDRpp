@@ -88,6 +88,7 @@ jobs:
       - name: Install dependencies
         run: |
           brew install pkg-config fftw glfw zstd spdlog glew
+          pip3 install mako --break-system-packages
 
       - name: Install volk (not available in Homebrew)
         run: |
