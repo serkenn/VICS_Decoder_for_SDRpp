@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "l2_decoder.h"
+#include "datagroup.h"
 
 namespace darc {
 
@@ -34,6 +35,10 @@ namespace darc {
         std::vector<uint8_t> payload; // 情報部ペイロード (バイト列)
         std::string text;             // 印字可能文字の抽出結果
         std::string summary;          // UI 表示用 1 行要約
+
+        // 完全なデータグループが確定した場合のみ有効
+        bool isDataGroup = false;
+        bool dgCrcOk = false;
     };
 
     // Block を食わせると VICS メッセージへ組み立ててコールバックする。
@@ -51,10 +56,13 @@ namespace darc {
 
     private:
         static std::vector<uint8_t> wordsToBytes(const Block& blk, int wordCount);
+        static std::vector<uint8_t> payloadLsbFirst(const Block& blk, bool ext);
         static std::string extractText(const std::vector<uint8_t>& bytes);
+        void emitDataGroup(const DataGroup& dg);
 
         MessageHandler handler_;
         uint64_t framesSeen_ = 0;
+        DataGroupReassembler dgReasm_;
     };
 
 } // namespace darc

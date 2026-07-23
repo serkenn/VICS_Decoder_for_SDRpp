@@ -24,6 +24,44 @@ namespace darc {
         return out;
     }
 
+    // ロングメッセージのペイロードを LSB first バイト列で取り出す。
+    // L3 ヘッダ(word0) + L4 ヘッダ(word1) の後、word2..10 がデータ。EXT 時は先頭 1 バイト(COM)を除く。
+    std::vector<uint8_t> VicsDecoder::payloadLsbFirst(const Block& blk, bool ext) {
+        auto rev = [](uint8_t b) -> uint8_t {
+            b = (uint8_t)(((b & 0xF0) >> 4) | ((b & 0x0F) << 4));
+            b = (uint8_t)(((b & 0xCC) >> 2) | ((b & 0x33) << 2));
+            b = (uint8_t)(((b & 0xAA) >> 1) | ((b & 0x55) << 1));
+            return b;
+        };
+        std::vector<uint8_t> pl;
+        for (int wi = 2; wi < BLOCK_INFO_WORDS; ++wi) {
+            pl.push_back(rev((uint8_t)((blk.words[wi] >> 8) & 0xFF)));
+            pl.push_back(rev((uint8_t)(blk.words[wi] & 0xFF)));
+        }
+        if (ext && !pl.empty()) { pl.erase(pl.begin()); } // COM バイトを除去
+        return pl;
+    }
+
+    void VicsDecoder::emitDataGroup(const DataGroup& dg) {
+        VicsMessage m;
+        m.channel = Channel::DataGroup;
+        m.crcOk = true;
+        m.isDataGroup = true;
+        m.dgCrcOk = dg.crcOk;
+        m.dataGroupType = dg.header.dataGroupType;
+        m.payload = dg.bytes;
+        m.text = extractText(dg.bytes);
+
+        char sbuf[256];
+        std::snprintf(sbuf, sizeof(sbuf),
+            "== DataGroup type=%d(%s) CI=%d RI=%d len=%zu %s ==",
+            dg.header.dataGroupType, dataGroupTypeName(dg.header.dataGroupType),
+            dg.header.continuityIndex, dg.header.repetitionIndex, dg.bytes.size(),
+            dg.crcChecked ? (dg.crcOk ? "CRC16:OK" : "CRC16:NG") : "noCRC");
+        m.summary = sbuf;
+        if (handler_) { handler_(m); }
+    }
+
     std::string VicsDecoder::extractText(const std::vector<uint8_t>& bytes) {
         std::string s;
         for (uint8_t b : bytes) {
@@ -77,16 +115,29 @@ namespace darc {
                     msg.text.empty() ? "" : ("\"" + msg.text + "\"").c_str());
                 break;
             }
-            case 0x5: { // ロングメッセージ (L3/L4 ヘッダ)
+            case 0x5: { // ロングメッセージ (L3/L4 ヘッダ) — データグループ再組立の対象
                 msg.channel = Channel::LongMessage;
                 int di = (w0 & 0x0800) >> 11;
                 int sc = (w0 & 0x03C0) >> 6;
-                int addr = (blk.words[1] & 0x01FF);
+                const uint16_t w1 = blk.words[1];
+                int fl   = (w1 >> 10) & 0x3; // F/L: セグメント位置
+                int ext  = (w1 >> 9) & 0x1;
+                int addr = (w1 & 0x01FF);
                 msg.payload = wordsToBytes(blk, BLOCK_INFO_WORDS);
                 msg.text = extractText(msg.payload);
-                std::snprintf(sbuf, sizeof(sbuf), "LongMsg DI=%d SC=%d addr=%d %s%s",
-                    di, sc, addr, msg.crcOk ? "" : "[CRC!] ",
+                std::snprintf(sbuf, sizeof(sbuf), "LongMsg DI=%d SC=%d addr=%d FL=%d %s%s",
+                    di, sc, addr, fl, msg.crcOk ? "" : "[CRC!] ",
                     msg.text.empty() ? "" : ("\"" + msg.text + "\"").c_str());
+
+                // CRC OK ブロックのみデータグループへ供給。ペイロードは LSB first。
+                if (blk.crcOk) {
+                    const bool first = (fl == 2 || fl == 3);
+                    const bool last  = (fl == 1 || fl == 3);
+                    if (first) { dgReasm_.clear(addr); }
+                    std::vector<uint8_t> pl = payloadLsbFirst(blk, ext);
+                    DataGroup dg;
+                    if (dgReasm_.feed(addr, pl, last, dg)) { emitDataGroup(dg); }
+                }
                 break;
             }
             case 0xD: { // ブロックメッセージ (VICS 図形/地図情報が載ることが多い)
