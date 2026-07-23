@@ -102,9 +102,7 @@ macOS は Homebrew で依存を入れ、volk のみソースビルドします
 
 `v` 始まりのタグ (例 `v0.1.0`) を push すると、GitHub Actions が
 Ubuntu / macOS(arm64, x86_64) 用バイナリをビルドし、GitHub Release に
-自動添付します。あわせて `data/VICSLINK.KWI` (VICS リンクマスタ) も成果物に
-同梱されます。⚠️ これは著作物のため、**リポジトリ・Release ともに private 前提**
-です (公開設定にすると過去 Release ごと公開されます)。
+自動添付します。
 
 ---
 
