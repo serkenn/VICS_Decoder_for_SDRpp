@@ -21,6 +21,7 @@
 #include "darc/l2_decoder.h"
 #include "darc/vics.h"
 #include "vics_stations.h"
+#include "net/jsonl_server.h"
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -54,8 +55,15 @@ public:
             if (c.contains("omegaGain"))         { omegaGain = c["omegaGain"]; }
             if (c.contains("muGain"))            { muGain = c["muGain"]; }
             if (c.contains("stationIdx"))        { stationIdx = c["stationIdx"]; }
+            if (c.contains("jsonlTcpEnabled"))   { jsonlTcpEnabled = c["jsonlTcpEnabled"]; }
+            if (c.contains("jsonlTcpPort"))      { jsonlTcpPort = c["jsonlTcpPort"]; }
         }
         config.release();
+
+        // 起動時に JSONL TCP サーバを開始 (設定で有効なら)
+        if (jsonlTcpEnabled) {
+            if (!jsonlServer.start(jsonlTcpPort)) { jsonlTcpEnabled = false; }
+        }
 
         // 選局コンボ用のラベルを連結 (NUL 区切り, ImGui::Combo 形式)
         for (int i = 0; i < vics::STATION_COUNT; ++i) {
@@ -151,23 +159,34 @@ private:
     }
 
     // ---- 出力 --------------------------------------------------------------
+    std::string buildJson(const darc::VicsMessage& msg) {
+        std::string j = "{\"ts\":\"" + timestamp() + "\",\"ch\":\"" +
+            darc::channelName(msg.channel) + "\",\"bic\":" + std::to_string(msg.bic) +
+            ",\"crc\":" + (msg.crcOk ? "true" : "false") +
+            ",\"sid\":" + std::to_string(msg.serviceId) +
+            ",\"text\":\"" + jsonEscape(msg.text) + "\"}";
+        return j;
+    }
+
     void writeOutputs(const darc::VicsMessage& msg, const std::string& line) {
-        std::lock_guard<std::mutex> lck(fileMtx);
-        if (fileOutputEnabled) {
-            if (!txtFile.is_open()) { txtFile.open(outPath(".log"), std::ios::app); }
-            if (txtFile.is_open()) { txtFile << line << "\n"; txtFile.flush(); }
-        }
-        if (jsonlFileEnabled) {
-            if (!jsonlFile.is_open()) { jsonlFile.open(outPath(".jsonl"), std::ios::app); }
-            if (jsonlFile.is_open()) {
-                jsonlFile << "{\"ts\":\"" << timestamp() << "\",\"ch\":\""
-                          << darc::channelName(msg.channel) << "\",\"bic\":" << msg.bic
-                          << ",\"crc\":" << (msg.crcOk ? "true" : "false")
-                          << ",\"sid\":" << msg.serviceId
-                          << ",\"text\":\"" << jsonEscape(msg.text) << "\"}\n";
-                jsonlFile.flush();
+        std::string json;
+        bool needJson = jsonlFileEnabled || jsonlServer.running();
+        if (needJson) { json = buildJson(msg); }
+
+        {
+            std::lock_guard<std::mutex> lck(fileMtx);
+            if (fileOutputEnabled) {
+                if (!txtFile.is_open()) { txtFile.open(outPath(".log"), std::ios::app); }
+                if (txtFile.is_open()) { txtFile << line << "\n"; txtFile.flush(); }
+            }
+            if (jsonlFileEnabled) {
+                if (!jsonlFile.is_open()) { jsonlFile.open(outPath(".jsonl"), std::ios::app); }
+                if (jsonlFile.is_open()) { jsonlFile << json << "\n"; jsonlFile.flush(); }
             }
         }
+
+        // JSONL TCP サーバへ配信 (接続クライアント全員へ)
+        if (jsonlServer.running()) { jsonlServer.broadcast(json); }
     }
 
     void closeOutputs() {
@@ -205,6 +224,8 @@ private:
         config.conf[name]["omegaGain"] = omegaGain;
         config.conf[name]["muGain"] = muGain;
         config.conf[name]["stationIdx"] = stationIdx;
+        config.conf[name]["jsonlTcpEnabled"] = jsonlTcpEnabled;
+        config.conf[name]["jsonlTcpPort"] = jsonlTcpPort;
         config.release(true);
     }
 
@@ -274,6 +295,33 @@ private:
         if (ImGui::Checkbox(CONCAT("Save text log##", _this->name), &_this->fileOutputEnabled)) { _this->saveConfig(); }
         if (ImGui::Checkbox(CONCAT("Save JSONL##", _this->name), &_this->jsonlFileEnabled)) { _this->saveConfig(); }
 
+        // JSONL TCP サーバ (接続クライアントへ JSON 行を push 配信)
+        if (ImGui::Checkbox(CONCAT("JSONL TCP server##", _this->name), &_this->jsonlTcpEnabled)) {
+            if (_this->jsonlTcpEnabled) {
+                if (!_this->jsonlServer.start(_this->jsonlTcpPort)) { _this->jsonlTcpEnabled = false; }
+            } else {
+                _this->jsonlServer.stop();
+            }
+            _this->saveConfig();
+        }
+        {
+            bool locked = _this->jsonlServer.running();
+            if (locked) { style::beginDisabled(); }
+            ImGui::SetNextItemWidth(menuWidth * 0.5f);
+            if (ImGui::InputInt(CONCAT("Port##vics_tcp_", _this->name), &_this->jsonlTcpPort)) {
+                if (_this->jsonlTcpPort < 1) { _this->jsonlTcpPort = 1; }
+                if (_this->jsonlTcpPort > 65535) { _this->jsonlTcpPort = 65535; }
+                _this->saveConfig();
+            }
+            if (locked) { style::endDisabled(); }
+        }
+        if (_this->jsonlServer.running()) {
+            int nc = _this->jsonlServer.clientCount();
+            ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.2f, 1.0f),
+                               "listening :%d  (%d client%s)",
+                               _this->jsonlServer.port(), nc, nc == 1 ? "" : "s");
+        }
+
         if (!_this->enabled) { style::endDisabled(); }
 
         // メッセージログ
@@ -329,6 +377,11 @@ private:
     // 選局 (NHK-FM 親局テーブル)
     int stationIdx = 12; // 既定: 東京
     std::string stationList; // ImGui::Combo 用の NUL 区切りラベル
+
+    // JSONL TCP サーバ
+    JsonlTcpServer jsonlServer;
+    bool jsonlTcpEnabled = false;
+    int jsonlTcpPort = 7355;
 };
 
 MOD_EXPORT void _INIT_() {
