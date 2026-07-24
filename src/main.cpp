@@ -276,6 +276,20 @@ private:
                         vics::STATIONS[_this->stationIdx].freqHz);
         }
 
+        // DARC 副搬送波レベル計 (76kHz が乗っているか / 強度)
+        ImGui::Spacing();
+        float snr = _this->dsp.darcSnrDb();
+        ImGui::Text("DARC 76kHz level:");
+        ImGui::SameLine();
+        ImVec4 col = snr > 3.0f ? ImVec4(0.2f, 0.9f, 0.2f, 1.0f)
+                   : snr > 1.0f ? ImVec4(0.9f, 0.8f, 0.2f, 1.0f)
+                                : ImVec4(0.9f, 0.3f, 0.2f, 1.0f);
+        ImGui::TextColored(col, "%+.1f dB %s", snr,
+                           snr > 3.0f ? "(present)" : snr > 1.0f ? "(weak)" : "(none)");
+        // バー表示 (0..15dB)
+        float frac = snr / 15.0f; if (frac < 0) frac = 0; if (frac > 1) frac = 1;
+        ImGui::ProgressBar(frac, ImVec2(menuWidth, 0), "");
+
         // ロック状態と統計
         ImGui::Spacing();
         bool locked = _this->l2.locked();

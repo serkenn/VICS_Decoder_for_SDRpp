@@ -12,6 +12,7 @@
 #include <mutex>
 #include <atomic>
 #include <string>
+#include <cmath>
 #include "../darc/constants.h"
 
 // VICS FM 多重放送 (DARC) 復調チェーン。
@@ -54,6 +55,11 @@ public:
         lpfTaps = dsp::taps::lowPass(9000.0, 3000.0, darcSr);
         lpf.init(NULL, lpfTaps);
 
+        // DARC レベル計 用の参照分岐 (90 kHz の空き帯域を同じ帯域幅で測る)。
+        xlatorRef.init(NULL, -90000.0, samplerate);
+        resampRef.init(NULL, samplerate, darcSr);
+        lpfRef.init(NULL, lpfTaps);
+
         // MSK 弁別器 (±4 kHz)。
         bitDemod.init(NULL, darc::MSK_DEVIATION, darcSr);
 
@@ -87,6 +93,9 @@ public:
     }
     bool iqCapturing() const { return captureIq_; }
 
+    // DARC 副搬送波レベル (76kHz帯 / 90kHz参照帯 の電力比, dB)。>0 で DARC 検出。
+    float darcSnrDb() const { return darcSnrDb_; }
+
     int process(int count, const dsp::complex_t* in, float* softOut, uint8_t* out) {
         if (captureIq_) {
             std::lock_guard<std::mutex> lck(iqMtx_);
@@ -98,12 +107,36 @@ public:
         count = mpxDemod.process(count, (dsp::complex_t*)in, mpxDemod.out.writeBuf);
         // 2) 実 -> 複素
         count = r2c.process(count, mpxDemod.out.writeBuf, r2c.out.writeBuf);
+        const int count192 = count; // MPX (192kHz) のサンプル数
         // 3) 副搬送波を DC へ
         count = xlator.process(count, r2c.out.writeBuf, xlator.out.writeBuf);
         // 4) DARC サンプルレートへリサンプル
         count = resamp.process(count, xlator.out.writeBuf, resamp.out.writeBuf);
         // 5) 狭帯域 LPF (隣接副搬送波を除去)
         count = lpf.process(count, resamp.out.writeBuf, lpf.out.writeBuf);
+
+        // 5b) DARC レベル計: DARC帯域(76k)電力 vs 参照帯域(90k, 空き)電力
+        {
+            double pd = 0.0;
+            for (int i = 0; i < count; ++i) {
+                const dsp::complex_t& s = lpf.out.writeBuf[i];
+                pd += (double)s.re * s.re + (double)s.im * s.im;
+            }
+            int cr = xlatorRef.process(count192, r2c.out.writeBuf, xlatorRef.out.writeBuf);
+            cr = resampRef.process(cr, xlatorRef.out.writeBuf, resampRef.out.writeBuf);
+            cr = lpfRef.process(cr, resampRef.out.writeBuf, lpfRef.out.writeBuf);
+            double pr = 0.0;
+            for (int i = 0; i < cr; ++i) {
+                const dsp::complex_t& s = lpfRef.out.writeBuf[i];
+                pr += (double)s.re * s.re + (double)s.im * s.im;
+            }
+            if (count > 0 && cr > 0) {
+                pdEma_ = 0.98 * pdEma_ + 0.02 * (pd / count);
+                prEma_ = 0.98 * prEma_ + 0.02 * (pr / cr);
+                darcSnrDb_ = (float)(10.0 * std::log10((pdEma_ + 1e-12) / (prEma_ + 1e-12)));
+            }
+        }
+
         // 6) MSK 弁別 -> ビット極性
         count = bitDemod.process(count, lpf.out.writeBuf, bitDemod.out.writeBuf);
         // 7) クロック復元 -> soft シンボル
@@ -141,6 +174,13 @@ private:
     dsp::filter::FIR<dsp::complex_t, float> lpf;
     dsp::demod::Quadrature bitDemod;
     dsp::clock_recovery::MM<float> recov;
+
+    // DARC レベル計 参照分岐 (90kHz 空き帯域)
+    dsp::channel::FrequencyXlator xlatorRef;
+    dsp::multirate::RationalResampler<dsp::complex_t> resampRef;
+    dsp::filter::FIR<dsp::complex_t, float> lpfRef;
+    double pdEma_ = 0.0, prEma_ = 0.0;
+    std::atomic<float> darcSnrDb_{0.0f};
 
     double _samplerate = 192000.0;
 
