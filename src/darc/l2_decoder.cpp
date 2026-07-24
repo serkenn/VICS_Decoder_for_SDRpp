@@ -27,8 +27,11 @@ namespace darc {
         return 0;
     }
 
-    // CRC-14 (生成多項式 0x4805)。EN 300 751 の (272,190) 短縮巡回符号の検査。
-    // 情報 176bit + CRC 14bit = 190bit を検査する。
+    // CRC-14 検査。生成多項式 g(x)=x^14+x^11+x^2+1 (ARIB STD-B3 / EN 300 751)。
+    // 190bit 符号語 (情報 176 + CRC 14) を g(x) で除算し、剰余(末尾14bit)が 0 か検査する。
+    //
+    // 注意: 旧実装は「除算で消した先頭ビットを検査する」恒真バグで、常に true を返して
+    //       いた (ランダムデータでも 100% pass)。正しくは剰余を検査する。
     bool L2Decoder::crc14(const uint16_t words[12]) {
         std::bitset<190> data;
         for (int i = 0; i < 12; ++i) {
@@ -37,14 +40,13 @@ namespace darc {
                 data[i * 16 + j] = ((words[i] << j) & 0x8000) != 0;
             }
         }
-        std::bitset<15> pol(CRC14_POLY);
-        for (int i = 0; i < 172; ++i) {
+        // g(x) の係数位置 x^14,x^11,x^2,x^0 を data[i]..data[i+14] に整列 (x^14 -> data[i])。
+        static const int gpos[4] = { 0, 3, 12, 14 }; // 14-k for k in {14,11,2,0}
+        for (int i = 0; i < 176; ++i) { // 190-14 回
             if (!data[i]) { continue; }
-            for (int j = 0; j < 15; ++j) {
-                data[i + j] = data[i + j] ^ pol[j];
-            }
+            for (int p : gpos) { data[i + p] = data[i + p] ^ 1; }
         }
-        for (int i = 0; i < 172; ++i) {
+        for (int i = 176; i < 190; ++i) { // 剰余 = 末尾 14bit
             if (data[i]) { return false; }
         }
         return true;

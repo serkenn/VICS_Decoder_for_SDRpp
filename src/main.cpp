@@ -131,7 +131,20 @@ private:
     // ---- DSP スレッドから呼ばれるハンドラ ----------------------------------
     static void bitHandler(uint8_t* data, int count, void* ctx) {
         VICSDecoderModule* _this = (VICSDecoderModule*)ctx;
+        if (_this->rawCaptureEnabled) { _this->writeRawBits(data, count); }
         for (int i = 0; i < count; ++i) { _this->l2.pushBit(data[i] & 1u); }
+    }
+
+    // L2 手前の生ビットストリームを 8bit/byte (MSB first) でキャプチャ (復調診断用)。
+    void writeRawBits(const uint8_t* data, int count) {
+        std::lock_guard<std::mutex> lck(rawMtx);
+        if (!rawFile.is_open()) { rawFile.open(outPath(".bits"), std::ios::app | std::ios::binary); }
+        if (!rawFile.is_open()) { return; }
+        for (int i = 0; i < count; ++i) {
+            rawBitAccum_ = (uint8_t)((rawBitAccum_ << 1) | (data[i] & 1u));
+            if (++rawBitN_ == 8) { rawFile.put((char)rawBitAccum_); rawBitAccum_ = 0; rawBitN_ = 0; }
+        }
+        rawFile.flush();
     }
 
     static void softHandler(float* data, int count, void* ctx) {
@@ -145,27 +158,8 @@ private:
 
     // L2 でブロックが確定 -> VICS 層へ + フレーム訂正器へ
     void onBlock(const darc::Block& blk) {
-        if (rawCaptureEnabled) { writeRawBlock(blk); }
         vics.onBlock(blk);
         frameAsm.onBlock(blk);
-    }
-
-    // 生(デスクランブル済み)ブロックを 16進でキャプチャ (解析用)。
-    void writeRawBlock(const darc::Block& blk) {
-        std::lock_guard<std::mutex> lck(rawMtx);
-        if (!rawFile.is_open()) { rawFile.open(outPath(".raw.txt"), std::ios::app); }
-        if (!rawFile.is_open()) { return; }
-        char line[128];
-        // BIC名 crc 17ワード(=272bit) を16進で
-        int n = std::snprintf(line, sizeof(line), "%s %d ",
-                              darc::bicName(blk.bic), blk.crcOk ? 1 : 0);
-        rawFile.write(line, n);
-        for (int i = 0; i < 17; ++i) {
-            std::snprintf(line, sizeof(line), "%04X", blk.words[i]);
-            rawFile.write(line, 4);
-        }
-        rawFile.put('\n');
-        rawFile.flush();
     }
 
     // 縦 FEC で回収されたブロック -> VICS 層へ
@@ -337,7 +331,7 @@ private:
         if (ImGui::Checkbox(CONCAT("Show CRC failures##", _this->name), &_this->showAllBlocks)) { _this->saveConfig(); }
         if (ImGui::Checkbox(CONCAT("Save text log##", _this->name), &_this->fileOutputEnabled)) { _this->saveConfig(); }
         if (ImGui::Checkbox(CONCAT("Save JSONL##", _this->name), &_this->jsonlFileEnabled)) { _this->saveConfig(); }
-        if (ImGui::Checkbox(CONCAT("Raw block capture (analysis)##", _this->name), &_this->rawCaptureEnabled)) { _this->saveConfig(); }
+        if (ImGui::Checkbox(CONCAT("Raw bitstream capture (analysis)##", _this->name), &_this->rawCaptureEnabled)) { _this->saveConfig(); }
 
         // JSONL TCP サーバ (接続クライアントへ JSON 行を push 配信)
         if (ImGui::Checkbox(CONCAT("JSONL TCP server##", _this->name), &_this->jsonlTcpEnabled)) {
@@ -431,10 +425,12 @@ private:
     // 縦 (272,190) FEC
     bool fecEnabled = false;
 
-    // 生ブロックキャプチャ (解析用)
+    // 生ビットストリームキャプチャ (復調診断用)
     bool rawCaptureEnabled = false;
     std::mutex rawMtx;
     std::ofstream rawFile;
+    uint8_t rawBitAccum_ = 0;
+    int rawBitN_ = 0;
 };
 
 MOD_EXPORT void _INIT_() {
