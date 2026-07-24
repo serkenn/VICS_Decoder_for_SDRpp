@@ -332,6 +332,11 @@ private:
         if (ImGui::Checkbox(CONCAT("Save text log##", _this->name), &_this->fileOutputEnabled)) { _this->saveConfig(); }
         if (ImGui::Checkbox(CONCAT("Save JSONL##", _this->name), &_this->jsonlFileEnabled)) { _this->saveConfig(); }
         if (ImGui::Checkbox(CONCAT("Raw bitstream capture (analysis)##", _this->name), &_this->rawCaptureEnabled)) { _this->saveConfig(); }
+        if (ImGui::Checkbox(CONCAT("IQ capture (192kHz, analysis)##", _this->name), &_this->iqCaptureEnabled)) {
+            if (_this->iqCaptureEnabled) { _this->dsp.openIqCapture(_this->outPath(".iq")); }
+            else { _this->dsp.closeIqCapture(); }
+        }
+        if (_this->dsp.iqCapturing()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.9f,0.6f,0.2f,1.0f), "REC"); }
 
         // JSONL TCP サーバ (接続クライアントへ JSON 行を push 配信)
         if (ImGui::Checkbox(CONCAT("JSONL TCP server##", _this->name), &_this->jsonlTcpEnabled)) {
@@ -431,6 +436,9 @@ private:
     std::ofstream rawFile;
     uint8_t rawBitAccum_ = 0;
     int rawBitN_ = 0;
+
+    // IQ キャプチャ (復調診断用)
+    bool iqCaptureEnabled = false;
 };
 
 MOD_EXPORT void _INIT_() {

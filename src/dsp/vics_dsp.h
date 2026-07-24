@@ -8,6 +8,10 @@
 #include <dsp/taps/low_pass.h>
 #include <dsp/clock_recovery/mm.h>
 #include <dsp/digital/binary_slicer.h>
+#include <fstream>
+#include <mutex>
+#include <atomic>
+#include <string>
 #include "../darc/constants.h"
 
 // VICS FM 多重放送 (DARC) 復調チェーン。
@@ -70,7 +74,26 @@ public:
         base_type::tempStart();
     }
 
+    // 入力 VFO IQ (192kHz 複素) を保存 (復調診断用)。complex_t = {re,im} float。
+    void openIqCapture(const std::string& path) {
+        std::lock_guard<std::mutex> lck(iqMtx_);
+        iqFile_.open(path, std::ios::binary | std::ios::app);
+        captureIq_ = iqFile_.is_open();
+    }
+    void closeIqCapture() {
+        std::lock_guard<std::mutex> lck(iqMtx_);
+        captureIq_ = false;
+        if (iqFile_.is_open()) { iqFile_.close(); }
+    }
+    bool iqCapturing() const { return captureIq_; }
+
     int process(int count, const dsp::complex_t* in, float* softOut, uint8_t* out) {
+        if (captureIq_) {
+            std::lock_guard<std::mutex> lck(iqMtx_);
+            if (iqFile_.is_open()) {
+                iqFile_.write((const char*)in, (std::streamsize)count * sizeof(dsp::complex_t));
+            }
+        }
         // 1) FM 弁別 -> MPX (実信号)
         count = mpxDemod.process(count, (dsp::complex_t*)in, mpxDemod.out.writeBuf);
         // 2) 実 -> 複素
@@ -120,4 +143,9 @@ private:
     dsp::clock_recovery::MM<float> recov;
 
     double _samplerate = 192000.0;
+
+    // IQ キャプチャ
+    std::atomic<bool> captureIq_{false};
+    std::mutex iqMtx_;
+    std::ofstream iqFile_;
 };
