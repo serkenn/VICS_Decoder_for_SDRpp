@@ -1,0 +1,13 @@
+# 月 1 回、エコシステムごとにまとめて PR を出す。メジャー更新だけは個別の PR になる。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    groups:
+      actions:
+        patterns:
+          - "*"
