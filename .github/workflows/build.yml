@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: plugin
 
@@ -63,7 +63,7 @@ jobs:
           file out/vics_decoder-linux-x86_64.so
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vics_decoder-linux-x86_64
           path: out/vics_decoder-linux-x86_64.so
@@ -81,7 +81,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: plugin
 
@@ -122,7 +122,7 @@ jobs:
           file out/vics_decoder-macos-${{ matrix.arch }}.dylib
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vics_decoder-macos-${{ matrix.arch }}
           path: out/vics_decoder-macos-${{ matrix.arch }}.dylib
@@ -136,10 +136,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout (for bundled data)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -153,7 +153,7 @@ jobs:
           ls -la release/
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           generate_release_notes: true
