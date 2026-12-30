@@ -88,13 +88,16 @@ jobs:
       - name: Install dependencies
         run: |
           brew install pkg-config fftw glfw zstd spdlog glew
-          pip3 install mako --break-system-packages
+          # ランナーには複数の Python 3 があり、pip3 と CMake (FindPython3) が別の
+          # ものを選ぶことがあるため、mako を入れた python3 を volk のビルドに明示する
+          python3 --version
+          python3 -m pip install mako --break-system-packages
 
       - name: Install volk (not available in Homebrew)
         run: |
           git clone --recursive https://github.com/gnuradio/volk
           cd volk && mkdir build && cd build
-          cmake -DCMAKE_BUILD_TYPE=Release ..
+          cmake -DCMAKE_BUILD_TYPE=Release -DPYTHON_EXECUTABLE="$(command -v python3)" ..
           make -j3
           sudo make install
 
